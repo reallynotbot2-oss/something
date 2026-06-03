@@ -1,0 +1,1297 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CPM - Xem nút và cạnh (sửa lỗi hiển thị)</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      background: #eef2f5;
+      height: 100vh;
+      overflow: hidden;
+    }
+    .app {
+      display: flex;
+      height: 100vh;
+    }
+    .sidebar {
+      width: 320px;
+      background: #fff;
+      border-right: 1px solid #dce3ec;
+      overflow-y: auto;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .sidebar h3 {
+      font-size: 1rem;
+      color: #1f3a5f;
+    }
+    .toolbar {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    button {
+      background: white;
+      border: 1px solid #cbd5e1;
+      padding: 6px 12px;
+      border-radius: 20px;
+      cursor: pointer;
+      font-size: 0.75rem;
+    }
+    button.primary {
+      background: #1e466e;
+      border-color: #1e466e;
+      color: white;
+    }
+    button.danger {
+      color: #b91c1c;
+    }
+    .task-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.7rem;
+    }
+    .task-table th, .task-table td {
+      padding: 6px 4px;
+      border-bottom: 1px solid #e4e9f0;
+      text-align: left;
+      vertical-align: top;
+    }
+    input, select {
+      padding: 4px 6px;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      font-size: 0.7rem;
+      width: 100%;
+    }
+    .dep-item {
+      display: flex;
+      gap: 4px;
+      align-items: center;
+      margin-bottom: 4px;
+    }
+    .del-task {
+      background: none;
+      border: none;
+      color: #b91c1c;
+      cursor: pointer;
+    }
+    .canvas-container {
+      flex: 1;
+      background: #fefefe;
+      overflow: hidden;
+      position: relative;
+    }
+    #networkCanvas {
+      width: 100%;
+      height: 100%;
+      background: #f4f8fc;
+    }
+    .info-panel {
+      background: #fff7ed;
+      border-top: 1px solid #fed7aa;
+      padding: 8px 16px;
+      font-size: 0.75rem;
+    }
+    .tooltip-svg {
+      position: fixed;
+      background: #1f2937;
+      color: white;
+      padding: 8px 12px;
+      border-radius: 8px;
+      font-size: 12px;
+      pointer-events: none;
+      z-index: 1000;
+      white-space: pre-wrap;
+      max-width: 300px;
+      box-shadow: 0 4px 12px rgba(0,0,0,0.3);
+    }
+  </style>
+</head>
+<body>
+<div class="app">
+  <div class="sidebar">
+    <h3>📋 Danh sách công việc</h3>
+    <div class="toolbar">
+      <button id="addTaskBtn" class="primary">➕ Thêm</button>
+      <button id="sampleBtn">📋 Mẫu</button>
+      <button id="clearBtn" class="danger">🗑 Xóa hết</button>
+    </div>
+    <div style="overflow-x: auto;">
+      <table class="task-table" id="taskTable">
+        <thead><tr><th>Tên</th><th>TG</th><th>Phụ thuộc</th><th></th></tr></thead>
+        <tbody id="taskTableBody"></tbody>
+      </table>
+    </div>
+    <div class="info-panel">
+      💡 Di chuột vào nút để xem chi tiết. Kéo thả nút để sắp xếp lại vị trí.
+    </div>
+  </div>
+  <div class="canvas-container">
+    <svg id="networkCanvas" width="100%" height="100%" style="background: #f4f8fc;"></svg>
+  </div>
+</div>
+
+<script>
+  // -------------------- DỮ LIỆU CÔNG VIỆC --------------------
+  let tasks = [];
+  let nextId = 1;
+
+  // Đổi TÊN HIỂN THỊ giữa 2 nút (chỉ đổi nhãn số, giữ nguyên đồ thị & mọi thông số)
+  let nodeLabelSwap = { 2: 3, 3: 2 };
+  function nodeDisplayLabel(id) {
+    return (nodeLabelSwap && nodeLabelSwap[id] != null) ? nodeLabelSwap[id] : id;
+  }
+
+  function initSampleData() {
+    tasks = [];
+    nextId = 1;
+    const sample = [
+      { name: 'X1', duration: 5, deps: [], mode: 'immediate' },
+      { name: 'X2', duration: 6, deps: [], mode: 'immediate' },
+      { name: 'X3', duration: 2, deps: ['X2'], mode: 'after' },
+      { name: 'X4', duration: 5, deps: ['X1','X2'], mode: 'after' },
+      { name: 'X5', duration: 2, deps: ['X1','X2'], mode: 'after' },
+      { name: 'X6', duration: 4, deps: ['X2'], mode: 'after' },
+      { name: 'X7', duration: 10, deps: ['X4'], mode: 'after' },
+      { name: 'X8', duration: 8, deps: ['X4','X5','X6'], mode: 'after' },
+      { name: 'X9', duration: 5, deps: ['X4','X5','X6'], mode: 'after' },
+      { name: 'X10', duration: 2, deps: ['X7','X8'], mode: 'after' }
+    ];
+    for (let s of sample) tasks.push({ id: nextId++, name: s.name, duration: s.duration, deps: [...s.deps], mode: s.mode });
+  }
+
+  function renderTable() {
+    const tbody = document.getElementById('taskTableBody');
+    if (!tbody) return;
+    const allNames = tasks.map(t => t.name);
+    tbody.innerHTML = '';
+    for (let task of tasks) {
+      const tr = document.createElement('tr');
+      const tdName = document.createElement('td');
+      const inpName = document.createElement('input');
+      inpName.value = task.name; inpName.style.width = '65px';
+      inpName.addEventListener('change', e => updateTaskName(task.id, e.target.value));
+      tdName.appendChild(inpName);
+      tr.appendChild(tdName);
+
+      const tdDur = document.createElement('td');
+      const inpDur = document.createElement('input');
+      inpDur.type = 'number'; inpDur.value = task.duration; inpDur.min = 0; inpDur.style.width = '50px';
+      inpDur.addEventListener('change', e => updateDuration(task.id, e.target.value));
+      tdDur.appendChild(inpDur);
+      tr.appendChild(tdDur);
+
+      const tdDep = document.createElement('td');
+      const modeSelect = document.createElement('select');
+      modeSelect.innerHTML = `<option value="immediate">🚀 Ngay</option><option value="after">⏳ Sau</option>`;
+      modeSelect.value = task.mode;
+      modeSelect.addEventListener('change', e => setTaskMode(task.id, e.target.value));
+      tdDep.appendChild(modeSelect);
+      
+      if (task.mode === 'after') {
+        const depDiv = document.createElement('div');
+        depDiv.style.marginTop = '4px';
+        const refreshDeps = () => {
+          depDiv.innerHTML = '';
+          for (let i = 0; i < task.deps.length; i++) {
+            const row = document.createElement('div');
+            row.className = 'dep-item';
+            const sel = document.createElement('select');
+            sel.style.width = '100px';
+            const blank = document.createElement('option'); blank.value = ''; blank.textContent = '— Chọn —';
+            sel.appendChild(blank);
+            for (let n of allNames) if (n !== task.name) {
+              const opt = document.createElement('option'); opt.value = n; opt.textContent = n;
+              if (task.deps[i] === n) opt.selected = true;
+              sel.appendChild(opt);
+            }
+            sel.addEventListener('change', (e) => {
+              const newDeps = [...task.deps];
+              newDeps[i] = e.target.value;
+              setTaskDeps(task.id, newDeps);
+            });
+            const delBtn = document.createElement('button');
+            delBtn.textContent = '✖'; delBtn.className = 'del-task';
+            delBtn.style.padding = '0 4px';
+            delBtn.addEventListener('click', () => {
+              const newDeps = [...task.deps];
+              newDeps.splice(i,1);
+              setTaskDeps(task.id, newDeps);
+            });
+            row.appendChild(sel); row.appendChild(delBtn);
+            depDiv.appendChild(row);
+          }
+          const addBtn = document.createElement('button');
+          addBtn.textContent = '+ Thêm'; addBtn.className = 'add-dep';
+          addBtn.addEventListener('click', () => setTaskDeps(task.id, [...task.deps, '']));
+          depDiv.appendChild(addBtn);
+        };
+        refreshDeps();
+        tdDep.appendChild(depDiv);
+      }
+      tr.appendChild(tdDep);
+
+      const tdAct = document.createElement('td');
+      const delBtn = document.createElement('button');
+      delBtn.textContent = '🗑'; delBtn.className = 'del-task';
+      delBtn.addEventListener('click', () => deleteTask(task.id));
+      tdAct.appendChild(delBtn);
+      tr.appendChild(tdAct);
+      tbody.appendChild(tr);
+    }
+  }
+
+  function addTask() {
+    const currentNames = tasks.map(t => t.name);
+    let idLabel = 1;
+    while(currentNames.includes(`X${idLabel}`)) idLabel++;
+    tasks.push({ id: nextId++, name: `X${idLabel}`, duration: 1, deps: [], mode: 'immediate' });
+    renderTable();
+    buildAndDrawNodes();
+  }
+  function deleteTask(id) {
+    tasks = tasks.filter(t => t.id !== id);
+    renderTable();
+    buildAndDrawNodes();
+  }
+  function updateTaskName(id, newName) {
+    const t = tasks.find(t => t.id === id);
+    if(t) {
+      const oldName = t.name;
+      t.name = newName;
+      tasks.forEach(tk => {
+        tk.deps = tk.deps.map(d => d === oldName ? newName : d);
+      });
+    }
+    renderTable();
+    buildAndDrawNodes();
+  }
+  function updateDuration(id, val) {
+    const t = tasks.find(t => t.id === id);
+    if(t) t.duration = Math.max(0, parseInt(val) || 0);
+  }
+  function setTaskMode(id, mode) {
+    const t = tasks.find(t => t.id === id);
+    if(t) {
+      t.mode = mode;
+      if (mode === 'immediate') t.deps = [];
+      else if (t.deps.length === 0) t.deps = [''];
+    }
+    renderTable();
+    buildAndDrawNodes();
+  }
+  function setTaskDeps(id, depsList) {
+    const t = tasks.find(t => t.id === id);
+    if(t) t.deps = depsList;
+    renderTable();
+    buildAndDrawNodes();
+  }
+  function clearAll() {
+    tasks = [];
+    renderTable();
+    buildAndDrawNodes();
+  }
+  function loadSample() { initSampleData(); renderTable(); buildAndDrawNodes(); }
+
+  // -------------------- HÀM HỖ TRỢ --------------------
+  function setsEqual(a, b) {
+    if (a.size !== b.size) return false;
+    for (let x of a) if (!b.has(x)) return false;
+    return true;
+  }
+  function setContains(big, small) {
+    for (let x of small) if (!big.has(x)) return false;
+    return true;
+  }
+
+  // ================= XÂY DỰNG NÚT (GIỮ NGUYÊN - ĐÃ CHUẨN) =================
+  function buildNodes() {
+    // Chuẩn hóa
+    for (let t of tasks) {
+      if (t.mode === 'after' && (!t.deps || t.deps.length === 0 || t.deps.every(d => d === ''))) {
+        t.mode = 'immediate'; t.deps = [];
+      }
+      if (t.mode === 'after') t.deps = t.deps.filter(d => d !== '');
+    }
+    if (tasks.length === 0) return [];
+
+    const immediateTasks = tasks.filter(t => t.mode === 'immediate').map(t => t.name);
+    const afterTasks     = tasks.filter(t => t.mode === 'after');
+
+    let nodes    = new Map();
+    let dummies  = [];
+    let nextTempId = 1;
+
+    const mkNode = (startTasks = [], endTasks = []) => {
+      const id = nextTempId++;
+      nodes.set(id, { id, startTasks: new Set(startTasks), endTasks: new Set(endTasks) });
+      return id;
+    };
+
+    let taskEndNode   = new Map();
+    let taskStartNode = new Map();
+
+    // Nút 1
+    const node1id = mkNode(immediateTasks, []);
+    for (let tname of immediateTasks) taskStartNode.set(tname, node1id);
+
+    for (let tname of immediateTasks) {
+      const endId = mkNode([], [tname]);
+      taskEndNode.set(tname, endId);
+    }
+
+    const getReachableEnds = (nodeId) => {
+      const visited = new Set();
+      const dfs = (nid) => {
+        if (visited.has(nid)) return;
+        visited.add(nid);
+        for (let d of dummies) if (d.to === nid) dfs(d.from);
+      };
+      dfs(nodeId);
+      const result = new Set();
+      for (let nid of visited) {
+        const n = nodes.get(nid);
+        if (n) for (let et of n.endTasks) result.add(et);
+      }
+      return result;
+    };
+
+    const wouldCycle = (fromId, toId) => {
+      if (fromId === toId) return true;
+      const adj = new Map();
+      for (let n of nodes.keys()) adj.set(n, new Set());
+      for (let [tname] of taskEndNode) {
+        const s = taskStartNode.get(tname), e = taskEndNode.get(tname);
+        if (s && e && s !== e) adj.get(s)?.add(e);
+      }
+      for (let d of dummies) adj.get(d.from)?.add(d.to);
+      adj.get(fromId)?.add(toId);
+      const stack = [toId], seen = new Set();
+      while (stack.length) {
+        const cur = stack.pop();
+        if (cur === fromId) return true;
+        if (seen.has(cur)) continue;
+        seen.add(cur);
+        for (let nb of (adj.get(cur) || [])) stack.push(nb);
+      }
+      return false;
+    };
+
+    let processed = new Set();
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (let t of afterTasks) {
+        if (processed.has(t.name)) continue;
+        if (!t.deps.every(d => taskEndNode.has(d))) continue;
+
+        const depSet = new Set(t.deps);
+        const depEndNodeIds = [...new Set(t.deps.map(d => taskEndNode.get(d)).filter(id => id != null))];
+
+        let startNodeId = null;
+        for (let [nid] of nodes) {
+          if (setContains(getReachableEnds(nid), depSet)) {
+            startNodeId = nid;
+            break;
+          }
+        }
+
+        if (startNodeId === null) {
+          let mergeId = null;
+          if (depEndNodeIds.length === 1) {
+            mergeId = depEndNodeIds[0];
+          } else {
+            mergeId = mkNode([], []);
+            for (let srcId of depEndNodeIds) {
+              if (!wouldCycle(srcId, mergeId)) {
+                dummies.push({ from: srcId, to: mergeId });
+              }
+            }
+          }
+          startNodeId = mergeId;
+        } else {
+          const reachable = getReachableEnds(startNodeId);
+          for (let depName of depSet) {
+            if (!reachable.has(depName)) {
+              const srcId = taskEndNode.get(depName);
+              if (srcId != null && !wouldCycle(srcId, startNodeId)) {
+                dummies.push({ from: srcId, to: startNodeId });
+              }
+            }
+          }
+        }
+
+        nodes.get(startNodeId).startTasks.add(t.name);
+        taskStartNode.set(t.name, startNodeId);
+
+        const hasSuccessor = tasks.some(o => o.mode === 'after' && o.deps.includes(t.name));
+        if (hasSuccessor) {
+          const endId = mkNode([], [t.name]);
+          taskEndNode.set(t.name, endId);
+        } else {
+          taskEndNode.set(t.name, null);
+        }
+
+        processed.add(t.name);
+        changed = true;
+        break;
+      }
+    }
+
+    const leafTasks = tasks.filter(t => !tasks.some(o => o.mode === 'after' && o.deps.includes(t.name))).map(t => t.name);
+    const finalId   = mkNode([], leafTasks);
+    for (let lt of leafTasks) {
+      if (taskEndNode.get(lt) === null) {
+        taskEndNode.set(lt, finalId);
+      }
+    }
+
+    let mergeAgain = true;
+    while (mergeAgain) {
+      mergeAgain = false;
+      for (let [nid, node] of nodes) {
+        if (nid === node1id || nid === finalId) continue;
+        const allLeaf = [...node.endTasks].every(et => leafTasks.includes(et));
+        if (node.startTasks.size === 0 && node.endTasks.size > 0 && allLeaf) {
+          const fn = nodes.get(finalId);
+          for (let et of node.endTasks) { fn.endTasks.add(et); taskEndNode.set(et, finalId); }
+          for (let d of dummies) {
+            if (d.to === nid) d.to = finalId;
+            if (d.from === nid) d.from = finalId;
+          }
+          dummies = dummies.filter(d => d.from !== d.to);
+          nodes.delete(nid);
+          mergeAgain = true;
+          break;
+        }
+      }
+    }
+
+    // Chỉ gộp endNodes nếu chúng kết thúc CÙNG tập task (endTasks giống hệt nhau)
+    // KHÔNG gộp chỉ vì cùng targets - điều đó sẽ xóa mất nút của một task độc lập
+    let consolidate = true;
+    while (consolidate) {
+      consolidate = false;
+      const endOnlyNodes = [...nodes.entries()].filter(([nid, n]) =>
+        nid !== node1id && nid !== finalId && n.startTasks.size === 0 && n.endTasks.size > 0
+      );
+      // Nhóm theo endTasks giống hệt nhau
+      const groups = new Map();
+      for (let [nid, n] of endOnlyNodes) {
+        const key = [...n.endTasks].sort().join(',');
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(nid);
+      }
+      for (let [, group] of groups) {
+        if (group.length < 2) continue;
+        const base = group[0];
+        const baseNode = nodes.get(base);
+        for (let i = 1; i < group.length; i++) {
+          const victim = group[i];
+          const victimNode = nodes.get(victim);
+          for (let et of victimNode.endTasks) { baseNode.endTasks.add(et); taskEndNode.set(et, base); }
+          for (let d of dummies) {
+            if (d.to === victim) d.to = base;
+            if (d.from === victim) d.from = base;
+          }
+          dummies = dummies.filter(d => d.from !== d.to);
+          nodes.delete(victim);
+        }
+        consolidate = true;
+        break;
+      }
+    }
+
+    let absorb = true;
+    while (absorb) {
+      absorb = false;
+      for (let [nid, node] of nodes) {
+        if (nid === node1id || nid === finalId) continue;
+        if (node.startTasks.size > 0 || node.endTasks.size === 0) continue;
+        const outgoing = dummies.filter(d => d.from === nid);
+        const uniqueTargets = [...new Set(outgoing.map(d => d.to))];
+        if (uniqueTargets.length === 1) {
+          const target = uniqueTargets[0];
+          const targetNode = nodes.get(target);
+          if (!targetNode) continue;
+          for (let et of node.endTasks) { targetNode.endTasks.add(et); taskEndNode.set(et, target); }
+          for (let d of dummies) { if (d.to === nid) d.to = target; }
+          dummies = dummies.filter(d => d.from !== nid);
+          dummies = dummies.filter(d => d.from !== d.to);
+          nodes.delete(nid);
+          absorb = true;
+          break;
+        }
+      }
+    }
+
+    const seen = new Set();
+    const uniqueDummies = [];
+    for (let d of dummies) {
+      const key = `${d.from},${d.to}`;
+      if (!seen.has(key)) { seen.add(key); uniqueDummies.push(d); }
+    }
+    dummies = uniqueDummies.filter(d => d.from !== d.to);
+
+    const adj = new Map();
+    for (let nid of nodes.keys()) adj.set(nid, new Set());
+    for (let [tname] of taskEndNode) {
+      const s = taskStartNode.get(tname), e = taskEndNode.get(tname);
+      if (s && e && s !== e) adj.get(s)?.add(e);
+    }
+    for (let d of dummies) adj.get(d.from)?.add(d.to);
+
+    const inDeg = new Map();
+    for (let nid of nodes.keys()) inDeg.set(nid, 0);
+    for (let [, neighbors] of adj) for (let v of neighbors) inDeg.set(v, (inDeg.get(v)||0)+1);
+    const queue = [...inDeg.entries()].filter(([,d])=>d===0).map(([id])=>id).sort((a,b)=>a-b);
+    const topoOrder = [];
+    while (queue.length) {
+      const u = queue.shift(); topoOrder.push(u);
+      for (let v of (adj.get(u)||[])) {
+        inDeg.set(v, inDeg.get(v)-1);
+        if (inDeg.get(v)===0) { queue.push(v); queue.sort((a,b)=>a-b); }
+      }
+    }
+
+    const reorder = [node1id, ...topoOrder.filter(n => n!==node1id && n!==finalId), finalId];
+    const remap = new Map();
+    reorder.forEach((oldId, idx) => remap.set(oldId, idx+1));
+
+    const newNodes = reorder.map(oldId => {
+      const n = nodes.get(oldId);
+      return { id: remap.get(oldId), startTasks: new Set(n.startTasks), endTasks: new Set(n.endTasks) };
+    });
+    const newDummies = dummies
+      .map(d => ({ from: remap.get(d.from), to: remap.get(d.to) }))
+      .filter(d => d.from && d.to && d.from !== d.to);
+
+    for (let [tname, oldId] of taskStartNode) taskStartNode.set(tname, remap.get(oldId));
+    for (let [tname, oldId] of taskEndNode) if (oldId !== null) taskEndNode.set(tname, remap.get(oldId));
+
+    window._taskStartNode = taskStartNode;
+    window._taskEndNode   = taskEndNode;
+    window._dummies       = newDummies;
+
+    return newNodes;
+  }
+
+  // ================= BỐ TRÍ LẠI NÚT - LƯỚI Ô VUÔNG =================
+  function computeSimpleLayout(nodes) {
+    if (!nodes || nodes.length === 0) {
+      return { pos: {}, canvasW: 800, canvasH: 600, RADIUS: 28, CELL: 80 };
+    }
+
+    const CELL = 80;      // kích thước 1 ô lưới (px)
+    const RADIUS = 26;    // bán kính nút
+    const MIN_GAP = 2;    // số ô tối thiểu giữa 2 nút (không kể ô chứa nút)
+    const STEP = MIN_GAP + 1; // bước nhảy tối thiểu giữa 2 nút (ô)
+
+    // Xây đồ thị
+    const adj = new Map();
+    for (let n of nodes) adj.set(n.id, []);
+    for (let t of tasks) {
+      const s = window._taskStartNode?.get(t.name);
+      const e = window._taskEndNode?.get(t.name);
+      if (s && e && s !== e) adj.get(s)?.push(e);
+    }
+
+    // Tính cột (longest path) -> dùng đơn vị STEP ô
+    const colMap = new Map();
+    for (let n of nodes) colMap.set(n.id, 0);
+    const inDeg = new Map();
+    for (let n of nodes) inDeg.set(n.id, 0);
+    for (let [u, neighbors] of adj) for (let v of neighbors) inDeg.set(v, (inDeg.get(v)||0)+1);
+    const q = nodes.filter(n => inDeg.get(n.id)===0).map(n=>n.id).sort((a,b)=>a-b);
+    const topo = [];
+    while (q.length) {
+      const u = q.shift(); topo.push(u);
+      for (let v of adj.get(u)) {
+        inDeg.set(v, inDeg.get(v)-1);
+        if (inDeg.get(v)===0) q.push(v);
+      }
+    }
+    for (let u of topo) for (let v of adj.get(u)) {
+      if (colMap.get(v) < colMap.get(u) + STEP) colMap.set(v, colMap.get(u) + STEP);
+    }
+
+    // Nhóm nút theo cột lưới
+    const groups = new Map();
+    for (let n of nodes) {
+      const c = colMap.get(n.id);
+      if (!groups.has(c)) groups.set(c, []);
+      groups.get(c).push(n);
+    }
+
+    // Helper: task number
+    function getTaskNumber(name) {
+      const m = name.match(/X(\d+)/i);
+      return m ? parseInt(m[1], 10) : 999999;
+    }
+    // Kiểm tra nút có phải immediate không (khởi đầu ngay = startTask của node1)
+    function isImmediateNode(node) {
+      return [...node.startTasks].some(tname => {
+        const t = tasks.find(tk => tk.name === tname);
+        return t && t.mode === 'immediate';
+      });
+    }
+
+    // Sắp xếp trong cột: immediate lên đầu, rồi theo số task (xét cả startTasks và endTasks)
+    function compareNodes(a, b) {
+      const aImm = isImmediateNode(a) ? 0 : 1;
+      const bImm = isImmediateNode(b) ? 0 : 1;
+      if (aImm !== bImm) return aImm - bImm;
+      // Gộp cả startTasks và endTasks, lấy số nhỏ nhất để đại diện
+      const getMinTaskNum = (node) => {
+        const all = [...node.startTasks, ...node.endTasks];
+        if (all.length === 0) return 999999;
+        return Math.min(...all.map(getTaskNumber));
+      };
+      const aMin = getMinTaskNum(a);
+      const bMin = getMinTaskNum(b);
+      if (aMin !== bMin) return aMin - bMin;
+      return a.id - b.id;
+    }
+    for (let arr of groups.values()) arr.sort(compareNodes);
+
+    // ===== BỐ CỤC THEO LỚP (Sugiyama): giảm tối đa số lần cắt nhau =====
+    // Tập cạnh đầy đủ: cạnh thật + cạnh dummy (đều theo chiều mũi tên)
+    const allEdges = [];
+    for (let t of tasks) {
+      const s = window._taskStartNode?.get(t.name);
+      const e = window._taskEndNode?.get(t.name);
+      if (s && e && s !== e) allEdges.push([s, e]);
+    }
+    for (let d of (window._dummies || [])) allEdges.push([d.from, d.to]);
+
+    // Lớp = các cột (giá trị colMap) xếp tăng dần
+    const colVals = [...new Set([...colMap.values()])].sort((a, b) => a - b);
+    const layers = colVals.map(c => groups.get(c).map(n => n.id)); // thứ tự khởi tạo (compareNodes)
+    const layerOf = new Map();
+    layers.forEach((arr, li) => arr.forEach(id => layerOf.set(id, li)));
+
+    // Kề giữa các lớp liền nhau (phục vụ heuristic trung bình vị trí)
+    const predAdj = new Map(), succAdj = new Map();
+    for (let id of colMap.keys()) { predAdj.set(id, []); succAdj.set(id, []); }
+    for (let [u, v] of allEdges) {
+      const lu = layerOf.get(u), lv = layerOf.get(v);
+      if (lu == null || lv == null) continue;
+      if (lv === lu + 1) { succAdj.get(u).push(v); predAdj.get(v).push(u); }
+      else if (lu === lv + 1) { succAdj.get(v).push(u); predAdj.get(u).push(v); }
+    }
+
+    const PAD_CELLS = 1;
+    const offsetX = PAD_CELLS * CELL + CELL / 2;
+    const offsetY = PAD_CELLS * CELL + CELL / 2;
+
+    // Dựng toạ độ từ 1 cách sắp thứ tự (mỗi lớp căn giữa theo trục dọc)
+    function buildPos(orders) {
+      const maxCount = Math.max(...orders.map(a => a.length), 1);
+      const rowSpan = (maxCount - 1) * STEP;
+      const p = {};
+      orders.forEach((arr, li) => {
+        const k = arr.length;
+        const start = rowSpan / 2 - (k - 1) * STEP / 2;
+        arr.forEach((id, i) => {
+          p[id] = { x: offsetX + colVals[li] * CELL, y: offsetY + (start + i * STEP) * CELL };
+        });
+      });
+      return p;
+    }
+
+    // Đếm số lần 2 cạnh cắt nhau (bỏ qua cặp chung đầu mút) theo đoạn thẳng tâm-tâm
+    function orient(p, q, r) { return Math.sign((q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x)); }
+    function countCross(p) {
+      let cnt = 0;
+      for (let i = 0; i < allEdges.length; i++) {
+        for (let j = i + 1; j < allEdges.length; j++) {
+          const [a, b] = allEdges[i], [c, d] = allEdges[j];
+          if (a === c || a === d || b === c || b === d) continue;
+          const pa = p[a], pb = p[b], pc = p[c], pd = p[d];
+          if (!pa || !pb || !pc || !pd) continue;
+          if (orient(pa, pb, pc) !== orient(pa, pb, pd) &&
+              orient(pc, pd, pa) !== orient(pc, pd, pb)) cnt++;
+        }
+      }
+      return cnt;
+    }
+
+    const mean = arr => arr.reduce((s, x) => s + x, 0) / arr.length;
+    // 1 lượt sắp lại: dùng trung bình vị trí hàng xóm ở lớp kề (pred hoặc succ)
+    function reorder(orders, usePred) {
+      const idx = new Map();
+      orders.forEach(arr => arr.forEach((id, i) => idx.set(id, i)));
+      const res = orders.map(a => a.slice());
+      const seq = usePred ? res.map((_, i) => i) : res.map((_, i) => i).reverse();
+      for (let li of seq) {
+        const arr = res[li];
+        const key = new Map();
+        arr.forEach((id, i) => {
+          const nb = usePred ? predAdj.get(id) : succAdj.get(id);
+          key.set(id, (nb && nb.length) ? mean(nb.map(x => idx.get(x))) : i);
+        });
+        arr.sort((x, y) => (key.get(x) - key.get(y)) || (idx.get(x) - idx.get(y)));
+        arr.forEach((id, i) => idx.set(id, i));
+      }
+      return res;
+    }
+
+    // Khởi tạo rồi tối ưu nhiều lượt, giữ phương án có ít cắt nhau nhất
+    let bestOrders = layers.map(a => a.slice());
+    let bestCross = countCross(buildPos(bestOrders));
+    let cur = bestOrders.map(a => a.slice());
+    for (let it = 0; it < 16 && bestCross > 0; it++) {
+      cur = reorder(cur, it % 2 === 0);
+      const cc = countCross(buildPos(cur));
+      if (cc < bestCross) { bestCross = cc; bestOrders = cur.map(a => a.slice()); }
+    }
+
+    const pos = buildPos(bestOrders);
+    const maxCol = Math.max(...colMap.values(), 0);
+    const maxCount = Math.max(...bestOrders.map(a => a.length), 1);
+    // Đếm cạnh dài (vượt >=2 lớp) để chừa khoảng phía dưới cho các cung vòng
+    let longCount = 0;
+    for (let [u, v] of allEdges) {
+      const a = layerOf.get(u), b = layerOf.get(v);
+      if (a != null && b != null && Math.abs(b - a) >= 2) longCount++;
+    }
+    const canvasW = (maxCol + PAD_CELLS * 2 + 1) * CELL;
+    let canvasH = ((maxCount - 1) * STEP + PAD_CELLS * 2 + 1) * CELL;
+    if (longCount > 0) canvasH += longCount * 45 + 120; // chỗ cho các cung dài (vòng rộng)
+    return { pos, canvasW, canvasH, RADIUS, CELL };
+  }
+
+  // ================= TÍNH ĐƯỜNG GĂNG + THỜI ĐIỂM SỚM/MUỘN =================
+  // Tìm đường dài nhất từ nút đầu -> nút cuối (đi qua được cả dummy = 0,
+  // chỉ đi theo chiều mũi tên). Cạnh nằm trên đường dài nhất (float = 0) là đường găng.
+  function computeCPM(nodes) {
+    const ids = nodes.map(n => n.id);
+    const startId = nodes[0].id;
+    const finalId = nodes[nodes.length - 1].id;
+
+    // Gom cạnh: cạnh thật (trọng số = thời gian) + cạnh dummy (trọng số = 0)
+    const edges = [];
+    for (let t of tasks) {
+      const s = window._taskStartNode?.get(t.name);
+      const e = window._taskEndNode?.get(t.name);
+      if (s && e && s !== e) edges.push({ from: s, to: e, w: t.duration, dummy: false });
+    }
+    for (let d of (window._dummies || [])) {
+      edges.push({ from: d.from, to: d.to, w: 0, dummy: true });
+    }
+
+    // Danh sách kề + sắp xếp topo (chỉ đi theo hướng mũi tên)
+    const adj = new Map(); ids.forEach(id => adj.set(id, []));
+    const inDeg = new Map(); ids.forEach(id => inDeg.set(id, 0));
+    for (let e of edges) { adj.get(e.from)?.push(e); inDeg.set(e.to, (inDeg.get(e.to) || 0) + 1); }
+    const q = ids.filter(id => inDeg.get(id) === 0).sort((a, b) => a - b);
+    const topo = [];
+    const deg = new Map(inDeg);
+    while (q.length) {
+      const u = q.shift(); topo.push(u);
+      for (let e of adj.get(u)) {
+        deg.set(e.to, deg.get(e.to) - 1);
+        if (deg.get(e.to) === 0) q.push(e.to);
+      }
+    }
+
+    // Lượt thuận: thời điểm SỚM của sự kiện (đường dài nhất từ nút đầu tới nút đó)
+    const ES = new Map(); ids.forEach(id => ES.set(id, 0));
+    for (let u of topo) for (let e of adj.get(u)) {
+      if (ES.get(e.to) < ES.get(u) + e.w) ES.set(e.to, ES.get(u) + e.w);
+    }
+    const T = ES.get(finalId) || 0; // tổng thời gian dự án
+
+    // Lượt nghịch: thời điểm MUỘN của sự kiện
+    const LF = new Map(); ids.forEach(id => LF.set(id, T));
+    for (let i = topo.length - 1; i >= 0; i--) {
+      const u = topo[i];
+      const out = adj.get(u);
+      if (out.length > 0) {
+        let m = Infinity;
+        for (let e of out) m = Math.min(m, LF.get(e.to) - e.w);
+        LF.set(u, m);
+      }
+    }
+
+    // Cạnh găng = cạnh nằm trên đường dài nhất (cả 2 đầu float = 0 và đúng độ dài)
+    const criticalEdge = new Set();
+    const criticalNode = new Set();
+    for (let id of ids) if (ES.get(id) === LF.get(id)) criticalNode.add(id);
+    for (let e of edges) {
+      if (ES.get(e.from) === LF.get(e.from) &&
+          ES.get(e.to) === LF.get(e.to) &&
+          ES.get(e.to) - ES.get(e.from) === e.w) {
+        criticalEdge.add(`${e.from},${e.to}`);
+      }
+    }
+
+    return { ES, LF, T, criticalEdge, criticalNode, startId, finalId };
+  }
+
+  // ================= VẼ NÚT VÀ CẠNH (CÓ KÉO THẢ) =================
+  function drawNodes(nodes) {
+    const svgEl = document.getElementById('networkCanvas');
+    svgEl.innerHTML = '';
+    if (!nodes || nodes.length === 0) {
+      svgEl.innerHTML = '<text x="50%" y="50%" text-anchor="middle" dominant-baseline="middle" font-size="16" fill="#888">Chưa có dữ liệu</text>';
+      return;
+    }
+
+    const { pos, canvasW, canvasH, RADIUS, CELL } = computeSimpleLayout(nodes);
+    const finalNodeId = nodes[nodes.length-1].id;
+    const cpm = computeCPM(nodes);
+    const allNodeIds = nodes.map(n => n.id);
+
+    svgEl.setAttribute('viewBox', `0 0 ${canvasW} ${canvasH}`);
+    svgEl.setAttribute('width', canvasW);
+    svgEl.setAttribute('height', canvasH);
+
+    const NS = 'http://www.w3.org/2000/svg';
+    const root = document.createElementNS(NS, 'g');
+    root.setAttribute('class', 'pan-root');
+    svgEl.appendChild(root);
+
+    // Vẽ lưới ô vuông
+    const gridG = document.createElementNS(NS, 'g');
+    const cellSize = CELL || 80;
+    const gridCols = Math.ceil(canvasW / cellSize) + 1;
+    const gridRows = Math.ceil(canvasH / cellSize) + 1;
+    for (let ci = 0; ci <= gridCols; ci++) {
+      const line = document.createElementNS(NS, 'line');
+      line.setAttribute('x1', ci * cellSize); line.setAttribute('y1', 0);
+      line.setAttribute('x2', ci * cellSize); line.setAttribute('y2', canvasH);
+      line.setAttribute('stroke', '#c8d8e8'); line.setAttribute('stroke-width', '0.8');
+      gridG.appendChild(line);
+    }
+    for (let ri = 0; ri <= gridRows; ri++) {
+      const line = document.createElementNS(NS, 'line');
+      line.setAttribute('x1', 0); line.setAttribute('y1', ri * cellSize);
+      line.setAttribute('x2', canvasW); line.setAttribute('y2', ri * cellSize);
+      line.setAttribute('stroke', '#c8d8e8'); line.setAttribute('stroke-width', '0.8');
+      gridG.appendChild(line);
+    }
+    root.appendChild(gridG);
+
+    let currentPos = { ...pos };
+    let draggingNodeId = null;
+    let dragOffset = { x: 0, y: 0 };
+    let nodeGroups = {};
+    const edgeLayer = document.createElementNS(NS, 'g');
+    root.appendChild(edgeLayer);
+
+    // -------- ĐỊNH TUYẾN CẠNH: uốn cong để không đè lên nút & không trùng nhau --------
+    // Tính "độ võng" của 1 đường cong bậc 2 sao cho tránh được các nút chắn đường.
+    // baseBow: độ tách sẵn cho các cạnh đi cùng 1 cặp nút (để không trùng nhau).
+    function routeEdge(fromId, toId, baseBow) {
+      const p1 = currentPos[fromId], p2 = currentPos[toId];
+      const dx = p2.x - p1.x, dy = p2.y - p1.y;
+      const dist = Math.hypot(dx, dy) || 1;
+      const ux = dx / dist, uy = dy / dist;          // vector đơn vị dọc cạnh
+      const perpx = -uy, perpy = ux;                  // vector đơn vị vuông góc
+      const R = RADIUS, CLEAR = 16;
+
+      // Tìm các nút chắn đường -> độ dịch điểm điều khiển cần thiết về mỗi phía
+      let needPos = 0, needNeg = 0;
+      for (let nid of allNodeIds) {
+        if (nid === fromId || nid === toId) continue;
+        const c = currentPos[nid]; if (!c) continue;
+        const rx = c.x - p1.x, ry = c.y - p1.y;
+        const t = (rx * ux + ry * uy) / dist;
+        if (t <= 0.08 || t >= 0.92) continue;
+        const s = rx * perpx + ry * perpy;            // khoảng cách vuông góc có dấu
+        if (Math.abs(s) >= R + CLEAR) continue;       // không chắn
+        const denom = Math.max(2 * t * (1 - t), 0.1);
+        const need = (R + CLEAR - Math.abs(s)) / denom;
+        if (s >= 0) needNeg = Math.max(needNeg, need); // nút phía +perp -> võng về -perp
+        else        needPos = Math.max(needPos, need); // nút phía -perp -> võng về +perp
+      }
+
+      let h = baseBow;
+      if (needPos > 0 || needNeg > 0) {
+        let obstacleH;
+        if (needPos > 0 && needNeg > 0) obstacleH = (needPos <= needNeg) ? needPos : -needNeg;
+        else if (needPos > 0) obstacleH = needPos; else obstacleH = -needNeg;
+        // Ưu tiên đủ tránh nút, cộng thêm chút tách sẵn cùng phía
+        if (Math.sign(obstacleH) === Math.sign(baseBow)) h = obstacleH + baseBow;
+        else if (Math.abs(obstacleH) >= Math.abs(baseBow)) h = obstacleH;
+        else h = baseBow;
+      }
+
+      // Điểm điều khiển = trung điểm + perp * h
+      const cx = (p1.x + p2.x) / 2 + perpx * h;
+      const cy = (p1.y + p2.y) / 2 + perpy * h;
+      // Cắt 2 đầu vào biên đường tròn theo hướng tới điểm điều khiển
+      const a1 = Math.atan2(cy - p1.y, cx - p1.x);
+      const a2 = Math.atan2(cy - p2.y, cx - p2.x);
+      const sx = p1.x + R * Math.cos(a1), sy = p1.y + R * Math.sin(a1);
+      const ex = p2.x + R * Math.cos(a2), ey = p2.y + R * Math.sin(a2);
+      const d = `M ${sx} ${sy} Q ${cx} ${cy}, ${ex} ${ey}`;
+      // Điểm giữa đường cong (t=0.5) để đặt nhãn
+      const bx = 0.25 * sx + 0.5 * cx + 0.25 * ex;
+      const by = 0.25 * sy + 0.5 * cy + 0.25 * ey;
+      return { d, bx, by, perpx, perpy, hSign: (h >= 0 ? 1 : -1) };
+    }
+
+    // Cạnh dài (vượt nhiều cột): vẽ cung vòng rộng XUỐNG DƯỚI sơ đồ (giống bản vẽ tay),
+    // tránh cắt ngang qua vùng giữa. depth lớn -> vòng sâu hơn để các cung không đè nhau.
+    function routeArcBelow(fromId, toId, depth) {
+      const p1 = currentPos[fromId], p2 = currentPos[toId];
+      const R = RADIUS;
+      let maxY = -Infinity;
+      for (let nid of allNodeIds) { const c = currentPos[nid]; if (c && c.y > maxY) maxY = c.y; }
+      const baseY = maxY + R + 78 + depth * 38;       // đáy cung (vòng rộng, cách xa các nút)
+      const cx = (p1.x + p2.x) / 2, cy = baseY;
+      const a1 = Math.atan2(cy - p1.y, cx - p1.x);
+      const a2 = Math.atan2(cy - p2.y, cx - p2.x);
+      const sx = p1.x + R * Math.cos(a1), sy = p1.y + R * Math.sin(a1);
+      const ex = p2.x + R * Math.cos(a2), ey = p2.y + R * Math.sin(a2);
+      const d = `M ${sx} ${sy} Q ${cx} ${cy}, ${ex} ${ey}`;
+      const bx = 0.25 * sx + 0.5 * cx + 0.25 * ex;
+      const by = 0.25 * sy + 0.5 * cy + 0.25 * ey;
+      return { d, bx, by, perpx: 0, perpy: 1, hSign: 1 };
+    }
+
+    // Đường thẳng giữa 2 nút có bị nút khác chắn không (để quyết định có cần vòng cung)
+    function straightBlocked(fromId, toId) {
+      const p1 = currentPos[fromId], p2 = currentPos[toId];
+      if (!p1 || !p2) return false;
+      const dx = p2.x - p1.x, dy = p2.y - p1.y;
+      const dist = Math.hypot(dx, dy) || 1;
+      const ux = dx / dist, uy = dy / dist, perpx = -uy, perpy = ux;
+      const R = RADIUS, CLEAR = 16;
+      for (let nid of allNodeIds) {
+        if (nid === fromId || nid === toId) continue;
+        const c = currentPos[nid]; if (!c) continue;
+        const rx = c.x - p1.x, ry = c.y - p1.y;
+        const t = (rx * ux + ry * uy) / dist;
+        if (t <= 0.08 || t >= 0.92) continue;
+        if (Math.abs(rx * perpx + ry * perpy) < R + CLEAR) return true;
+      }
+      return false;
+    }
+
+    // Gán chỉ số "tách" cho các cạnh có chung 1 cặp nút (để chúng không trùng đường)
+    function buildBowMap() {
+      const list = [];
+      for (let t of tasks) {
+        const s = window._taskStartNode?.get(t.name);
+        const e = window._taskEndNode?.get(t.name);
+        if (s && e && s !== e) list.push({ key: 'real:' + t.name, from: s, to: e });
+      }
+      for (let d of (window._dummies || [])) list.push({ key: 'dum:' + d.from + '-' + d.to, from: d.from, to: d.to });
+      const count = new Map();
+      for (let it of list) {
+        const pk = it.from < it.to ? it.from + ',' + it.to : it.to + ',' + it.from;
+        it.pk = pk; count.set(pk, (count.get(pk) || 0) + 1);
+      }
+      const seen = new Map(); const bow = {};
+      const SEP = 34;
+      for (let it of list) {
+        const n = count.get(it.pk); const i = seen.get(it.pk) || 0; seen.set(it.pk, i + 1);
+        bow[it.key] = (i - (n - 1) / 2) * SEP;
+      }
+      return bow;
+    }
+
+    // Hàm vẽ lại toàn bộ cạnh
+    function redrawEdges() {
+      edgeLayer.innerHTML = '';
+      const bowMap = buildBowMap();
+      // Xác định "cột" của mỗi nút theo toạ độ x để biết cạnh nào là cạnh dài
+      const xsSorted = [...new Set(allNodeIds.filter(id => currentPos[id]).map(id => Math.round(currentPos[id].x)))].sort((a, b) => a - b);
+      const colOf = (id) => {
+        const x = Math.round(currentPos[id].x); let bi = 0, bd = Infinity;
+        xsSorted.forEach((v, i) => { const dd = Math.abs(v - x); if (dd < bd) { bd = dd; bi = i; } });
+        return bi;
+      };
+      // Chỉ vòng cung cạnh dài (>=2 cột) KHI đường thẳng bị nút chắn; nếu thẳng được thì để thẳng
+      const longEdges = [];
+      for (let t of tasks) {
+        const s = window._taskStartNode?.get(t.name), e = window._taskEndNode?.get(t.name);
+        if (s && e && s !== e && currentPos[s] && currentPos[e] &&
+            Math.abs(colOf(e) - colOf(s)) >= 2 && straightBlocked(s, e))
+          longEdges.push({ key: 'real:' + t.name, sp: Math.abs(colOf(e) - colOf(s)) });
+      }
+      for (let d of (window._dummies || [])) {
+        if (currentPos[d.from] && currentPos[d.to] &&
+            Math.abs(colOf(d.to) - colOf(d.from)) >= 2 && straightBlocked(d.from, d.to))
+          longEdges.push({ key: 'dum:' + d.from + '-' + d.to, sp: Math.abs(colOf(d.to) - colOf(d.from)) });
+      }
+      longEdges.sort((a, b) => a.sp - b.sp); // cạnh ngắn vòng nông, cạnh dài vòng sâu
+      const arcDepth = new Map(); longEdges.forEach((it, i) => arcDepth.set(it.key, i));
+      // Cạnh thật
+      for (let t of tasks) {
+        const s = window._taskStartNode?.get(t.name);
+        const e = window._taskEndNode?.get(t.name);
+        if (!s || !e || s === e) continue;
+        if (!currentPos[s] || !currentPos[e]) continue;
+        const isCrit = cpm.criticalEdge.has(`${s},${e}`);
+        const rKey = 'real:' + t.name;
+        const rt = arcDepth.has(rKey) ? routeArcBelow(s, e, arcDepth.get(rKey)) : routeEdge(s, e, bowMap[rKey] || 0);
+        const g = document.createElementNS(NS, 'g');
+        const pathEl = document.createElementNS(NS, 'path');
+        pathEl.setAttribute('d', rt.d);
+        pathEl.setAttribute('fill', 'none');
+        pathEl.setAttribute('stroke', isCrit ? '#16a34a' : '#dc2626');
+        pathEl.setAttribute('stroke-width', isCrit ? '4.5' : '2');
+        pathEl.setAttribute('marker-end', isCrit ? 'url(#arrowCrit)' : 'url(#arrowSolid)');
+        g.appendChild(pathEl);
+        // Nhãn đặt ngoài đường cong
+        const text = document.createElementNS(NS, 'text');
+        text.setAttribute('x', rt.bx + rt.perpx * rt.hSign * 11);
+        text.setAttribute('y', rt.by + rt.perpy * rt.hSign * 11 - 4);
+        text.setAttribute('text-anchor', 'middle');
+        text.setAttribute('dominant-baseline', 'central');
+        text.setAttribute('font-size', '11');
+        text.setAttribute('fill', isCrit ? '#15803d' : '#1e466e');
+        text.setAttribute('font-weight', isCrit ? '700' : '600');
+        text.textContent = `${t.name}=${t.duration}`;
+        g.appendChild(text);
+        edgeLayer.appendChild(g);
+      }
+      // Cạnh dummy
+      for (let d of (window._dummies || [])) {
+        if (!currentPos[d.from] || !currentPos[d.to]) continue;
+        const isCrit = cpm.criticalEdge.has(`${d.from},${d.to}`);
+        const dKey = 'dum:' + d.from + '-' + d.to;
+        const rt = arcDepth.has(dKey) ? routeArcBelow(d.from, d.to, arcDepth.get(dKey)) : routeEdge(d.from, d.to, bowMap[dKey] || 0);
+        const g = document.createElementNS(NS, 'g');
+        const pathEl = document.createElementNS(NS, 'path');
+        pathEl.setAttribute('d', rt.d);
+        pathEl.setAttribute('fill', 'none');
+        pathEl.setAttribute('stroke', isCrit ? '#16a34a' : '#888');
+        pathEl.setAttribute('stroke-width', isCrit ? '3.5' : '2');
+        pathEl.setAttribute('stroke-dasharray', '6,4');
+        pathEl.setAttribute('marker-end', isCrit ? 'url(#arrowCritDummy)' : 'url(#arrowDummy)');
+        g.appendChild(pathEl);
+        // Nhãn "0" lệch ra ngoài đường cong, không đè lên nét đứt
+        const text = document.createElementNS(NS, 'text');
+        text.setAttribute('x', rt.bx + rt.perpx * rt.hSign * 12);
+        text.setAttribute('y', rt.by + rt.perpy * rt.hSign * 12);
+        text.setAttribute('text-anchor', 'middle');
+        text.setAttribute('dominant-baseline', 'central');
+        text.setAttribute('font-size', '10');
+        text.setAttribute('fill', isCrit ? '#15803d' : '#888');
+        text.setAttribute('font-weight', isCrit ? '700' : '400');
+        text.textContent = '0';
+        g.appendChild(text);
+        edgeLayer.appendChild(g);
+      }
+    }
+
+    // Hình học ô chữ nhật bắt đầu sớm | kết thúc muộn (đặt phía trên nút)
+    function eslfGeom(x, y, R) {
+      const W = 48, H = 20;
+      const by = y - R - H - 6;
+      const bx = x - W / 2;
+      return { W, H, bx, by, midx: x, leftTx: x - W / 4, rightTx: x + W / 4, ty: by + H / 2 };
+    }
+
+    function updateNodePos(nodeId, x, y) {
+      const g = nodeGroups[nodeId];
+      if (!g) return;
+      const circle = g.querySelector('circle');
+      const numText = g.querySelector('text:not(.eslf-es):not(.eslf-lf)');
+      circle.setAttribute('cx', x);
+      circle.setAttribute('cy', y);
+      if (numText) { numText.setAttribute('x', x); numText.setAttribute('y', y + 6); }
+      // Di chuyển ô bắt đầu sớm / kết thúc muộn theo nút
+      const gm = eslfGeom(x, y, RADIUS);
+      const rectEl = g.querySelector('.eslf-rect');
+      const divEl = g.querySelector('.eslf-div');
+      const esText = g.querySelector('.eslf-es');
+      const lfText = g.querySelector('.eslf-lf');
+      if (rectEl) { rectEl.setAttribute('x', gm.bx); rectEl.setAttribute('y', gm.by); }
+      if (divEl) { divEl.setAttribute('x1', gm.midx); divEl.setAttribute('y1', gm.by); divEl.setAttribute('x2', gm.midx); divEl.setAttribute('y2', gm.by + gm.H); }
+      if (esText) { esText.setAttribute('x', gm.leftTx); esText.setAttribute('y', gm.ty); }
+      if (lfText) { lfText.setAttribute('x', gm.rightTx); lfText.setAttribute('y', gm.ty); }
+      currentPos[nodeId] = { x, y };
+      redrawEdges();
+    }
+
+    // Defs markers
+    const defs = document.createElementNS(NS, 'defs');
+    const mkMarker = (id, color) => {
+      const m = document.createElementNS(NS, 'marker');
+      m.setAttribute('id', id);
+      m.setAttribute('markerWidth', '10');
+      m.setAttribute('markerHeight', '8');
+      m.setAttribute('refX', '9');
+      m.setAttribute('refY', '4');
+      m.setAttribute('orient', 'auto');
+      const p = document.createElementNS(NS, 'polygon');
+      p.setAttribute('points', '0,0 10,4 0,8');
+      p.setAttribute('fill', color);
+      m.appendChild(p);
+      return m;
+    };
+    defs.appendChild(mkMarker('arrowSolid', '#dc2626'));
+    defs.appendChild(mkMarker('arrowDummy', '#888'));
+    defs.appendChild(mkMarker('arrowCrit', '#16a34a'));
+    defs.appendChild(mkMarker('arrowCritDummy', '#16a34a'));
+    root.appendChild(defs);
+
+    const nodeLayer = document.createElementNS(NS, 'g');
+    root.appendChild(nodeLayer);
+
+    for (let node of nodes) {
+      const p = currentPos[node.id];
+      if (!p) continue;
+      const g = document.createElementNS(NS, 'g');
+      g.setAttribute('data-id', node.id);
+      g.style.cursor = 'grab';
+      nodeGroups[node.id] = g;
+
+      const circle = document.createElementNS(NS, 'circle');
+      circle.setAttribute('cx', p.x);
+      circle.setAttribute('cy', p.y);
+      circle.setAttribute('r', RADIUS);
+      let fill = '#ffffff';
+      if (node.id === 1) fill = '#dbeafe';
+      else if (node.id === finalNodeId) fill = '#fee2e2';
+      circle.setAttribute('fill', fill);
+      const isCritNode = cpm.criticalNode.has(node.id);
+      circle.setAttribute('stroke', isCritNode ? '#16a34a' : '#1e466e');
+      circle.setAttribute('stroke-width', isCritNode ? '3.5' : '2.5');
+      g.appendChild(circle);
+
+      const text = document.createElementNS(NS, 'text');
+      text.setAttribute('x', p.x);
+      text.setAttribute('y', p.y + 6);
+      text.setAttribute('text-anchor', 'middle');
+      text.setAttribute('font-size', '18');
+      text.setAttribute('font-weight', 'bold');
+      text.setAttribute('fill', '#1e293b');
+      text.textContent = nodeDisplayLabel(node.id);
+      g.appendChild(text);
+
+      // Ô chữ nhật nằm ngang chia đôi: trái = bắt đầu sớm, phải = kết thúc muộn
+      const esVal = cpm.ES.get(node.id);
+      const lfVal = cpm.LF.get(node.id);
+      const gm = eslfGeom(p.x, p.y, RADIUS);
+      const rectEl = document.createElementNS(NS, 'rect');
+      rectEl.setAttribute('class', 'eslf-rect');
+      rectEl.setAttribute('x', gm.bx); rectEl.setAttribute('y', gm.by);
+      rectEl.setAttribute('width', gm.W); rectEl.setAttribute('height', gm.H);
+      rectEl.setAttribute('rx', '3');
+      rectEl.setAttribute('fill', '#fffbeb');
+      rectEl.setAttribute('stroke', '#b45309');
+      rectEl.setAttribute('stroke-width', '1.2');
+      g.appendChild(rectEl);
+      const divEl = document.createElementNS(NS, 'line');
+      divEl.setAttribute('class', 'eslf-div');
+      divEl.setAttribute('x1', gm.midx); divEl.setAttribute('y1', gm.by);
+      divEl.setAttribute('x2', gm.midx); divEl.setAttribute('y2', gm.by + gm.H);
+      divEl.setAttribute('stroke', '#b45309'); divEl.setAttribute('stroke-width', '1.2');
+      g.appendChild(divEl);
+      const esText = document.createElementNS(NS, 'text');
+      esText.setAttribute('class', 'eslf-es');
+      esText.setAttribute('x', gm.leftTx); esText.setAttribute('y', gm.ty);
+      esText.setAttribute('text-anchor', 'middle');
+      esText.setAttribute('dominant-baseline', 'central');
+      esText.setAttribute('font-size', '11'); esText.setAttribute('font-weight', '700');
+      esText.setAttribute('fill', '#1d4ed8');
+      esText.textContent = esVal;
+      g.appendChild(esText);
+      const lfText = document.createElementNS(NS, 'text');
+      lfText.setAttribute('class', 'eslf-lf');
+      lfText.setAttribute('x', gm.rightTx); lfText.setAttribute('y', gm.ty);
+      lfText.setAttribute('text-anchor', 'middle');
+      lfText.setAttribute('dominant-baseline', 'central');
+      lfText.setAttribute('font-size', '11'); lfText.setAttribute('font-weight', '700');
+      lfText.setAttribute('fill', '#b91c1c');
+      lfText.textContent = lfVal;
+      g.appendChild(lfText);
+
+      // Tooltip
+      g.addEventListener('mouseenter', () => {
+        if (draggingNodeId) return;
+        const tip = document.createElement('div');
+        tip.className = 'tooltip-svg';
+        tip.innerHTML = `<strong>Nút ${nodeDisplayLabel(node.id)}</strong><br>🟦 Bắt đầu sớm: ${esVal} &nbsp; 🟥 Kết thúc muộn: ${lfVal}<br>▶ Bắt đầu: ${[...node.startTasks].join(', ') || 'không'}<br>◼ Kết thúc: ${[...node.endTasks].join(', ') || 'không'}`;
+        document.body.appendChild(tip);
+        const move = ev => { tip.style.left = (ev.clientX+15)+'px'; tip.style.top = (ev.clientY+15)+'px'; };
+        g.addEventListener('mousemove', move);
+        g.addEventListener('mouseleave', () => { tip.remove(); g.removeEventListener('mousemove', move); }, { once: true });
+      });
+
+      g.addEventListener('mousedown', e => {
+        e.stopPropagation();
+        draggingNodeId = node.id;
+        const rect = svgEl.getBoundingClientRect();
+        const vb = svgEl.viewBox.baseVal;
+        const mouseX = (e.clientX - rect.left) * (vb.width / rect.width);
+        const mouseY = (e.clientY - rect.top) * (vb.height / rect.height);
+        dragOffset = { x: mouseX - currentPos[node.id].x, y: mouseY - currentPos[node.id].y };
+        g.style.cursor = 'grabbing';
+      });
+
+      nodeLayer.appendChild(g);
+    }
+
+    redrawEdges();
+
+    let isPanning = false;
+    let panStart = { x: 0, y: 0 };
+    let panCurrent = { x: 0, y: 0 };
+    svgEl.style.cursor = 'grab';
+
+    svgEl.addEventListener('mousedown', e => {
+      if (e.button !== 0 || draggingNodeId) return;
+      isPanning = true;
+      panStart = { x: e.clientX - panCurrent.x, y: e.clientY - panCurrent.y };
+      svgEl.style.cursor = 'grabbing';
+    });
+    window.addEventListener('mousemove', e => {
+      if (draggingNodeId) {
+        const rect = svgEl.getBoundingClientRect();
+        const vb = svgEl.viewBox.baseVal;
+        const mouseX = (e.clientX - rect.left) * (vb.width / rect.width);
+        const mouseY = (e.clientY - rect.top) * (vb.height / rect.height);
+        const newX = mouseX - dragOffset.x;
+        const newY = mouseY - dragOffset.y;
+        updateNodePos(draggingNodeId, newX, newY);
+        return;
+      }
+      if (!isPanning) return;
+      panCurrent = { x: e.clientX - panStart.x, y: e.clientY - panStart.y };
+      root.setAttribute('transform', `translate(${panCurrent.x},${panCurrent.y})`);
+    });
+    window.addEventListener('mouseup', () => {
+      if (draggingNodeId) {
+        nodeGroups[draggingNodeId].style.cursor = 'grab';
+        draggingNodeId = null;
+      }
+      isPanning = false;
+      svgEl.style.cursor = 'grab';
+    });
+  }
+
+  function buildAndDrawNodes() {
+    try {
+      const nodes = buildNodes();
+      drawNodes(nodes);
+    } catch(e) {
+      console.error('Lỗi khi build hoặc vẽ:', e);
+      document.getElementById('networkCanvas').innerHTML = `<text x="50%" y="50%" text-anchor="middle" dominant-baseline="middle" font-size="16" fill="red">Lỗi: ${e.message}</text>`;
+    }
+  }
+
+  // Khởi tạo
+  initSampleData();
+  renderTable();
+  buildAndDrawNodes();
+
+  document.getElementById('addTaskBtn').onclick = () => addTask();
+  document.getElementById('sampleBtn').onclick = () => loadSample();
+  document.getElementById('clearBtn').onclick = () => clearAll();
+</script>
+</body>
+</html>
